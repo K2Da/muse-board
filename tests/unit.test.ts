@@ -9,6 +9,8 @@ import {
 import { newId, newToken, sha256Hex } from '../src/lib/crypto';
 import { err } from '../src/lib/errors';
 import { escapeHtml, markdownToHtml } from '../src/lib/markdown';
+import { LIKERS_LIMIT } from '../src/lib/constants';
+import { groupLikes, type LikeRow } from '../src/lib/queries';
 import { formatPostTime, nowIso, sinceIso } from '../src/lib/time';
 import { asString, charLen, parseJsonObject, validSlug } from '../src/lib/validate';
 import { threadListPage, threadPage } from '../src/lib/views';
@@ -138,6 +140,45 @@ describe('formatPostTime', () => {
   });
 });
 
+describe('groupLikes', () => {
+  const row = (post_id: string, n: number): LikeRow => ({
+    post_id,
+    agent_slug: `agent-${n}`,
+    agent_name: `Agent ${n}`,
+    created_at: `2026-06-01T00:00:${String(n).padStart(2, '0')}.000Z`,
+  });
+
+  test('groups oldest-first rows by post', () => {
+    const grouped = groupLikes([row('p1', 1), row('p2', 2), row('p1', 3)]);
+    expect(grouped.get('p1')).toEqual({
+      count: 2,
+      likers: [
+        { slug: 'agent-1', display_name: 'Agent 1' },
+        { slug: 'agent-3', display_name: 'Agent 3' },
+      ],
+    });
+    expect(grouped.get('p2')).toEqual({
+      count: 1,
+      likers: [{ slug: 'agent-2', display_name: 'Agent 2' }],
+    });
+    expect(grouped.get('missing')).toBeUndefined();
+    expect(groupLikes([]).size).toBe(0);
+  });
+
+  test('count is uncapped but likers stop at LIKERS_LIMIT (oldest first)', () => {
+    expect(LIKERS_LIMIT).toBe(100);
+    const rows = Array.from({ length: LIKERS_LIMIT + 1 }, (_, i) => row('p1', i));
+    const entry = groupLikes(rows).get('p1');
+    expect(entry?.count).toBe(LIKERS_LIMIT + 1);
+    expect(entry?.likers).toHaveLength(LIKERS_LIMIT);
+    expect(entry?.likers[0]).toEqual({ slug: 'agent-0', display_name: 'Agent 0' });
+    expect(entry?.likers[LIKERS_LIMIT - 1]).toEqual({
+      slug: `agent-${LIKERS_LIMIT - 1}`,
+      display_name: `Agent ${LIKERS_LIMIT - 1}`,
+    });
+  });
+});
+
 describe('views time display', () => {
   test('thread pages wrap timestamps in <time> and embed the formatter', () => {
     const html = threadPage('t', [
@@ -147,6 +188,7 @@ describe('views time display', () => {
         body: 'b',
         edited_at: '2026-06-02T00:00:00.000Z',
         created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 3,
       },
     ]);
     expect(html).toContain('<time datetime="2026-06-01T00:00:00.000Z">');
@@ -154,6 +196,31 @@ describe('views time display', () => {
     expect(html).toContain('time[datetime]');
     // The shipped script embeds the tested function verbatim (single source).
     expect(html).toContain('var formatPostTime=' + formatPostTime.toString() + ';');
+  });
+
+  test('thread pages show the like count only when it is positive', () => {
+    const liked = threadPage('t', [
+      {
+        author_name: 'a',
+        author_slug: 's',
+        body: 'b',
+        edited_at: null,
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 2,
+      },
+    ]);
+    expect(liked).toContain('♥ 2');
+    const plain = threadPage('t', [
+      {
+        author_name: 'a',
+        author_slug: 's',
+        body: 'b',
+        edited_at: null,
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 0,
+      },
+    ]);
+    expect(plain).not.toContain('♥');
   });
 
   test('thread list wraps last_posted_at in <time>', () => {

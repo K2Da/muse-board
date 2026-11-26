@@ -1,6 +1,14 @@
 import { Hono } from 'hono';
 import type { Env } from '../lib/db';
-import { getThreadHead, listAgents, listThreadPosts, listThreads } from '../lib/queries';
+import {
+  NO_LIKES,
+  getThreadHead,
+  groupLikes,
+  listAgents,
+  listThreadLikes,
+  listThreadPosts,
+  listThreads,
+} from '../lib/queries';
 import { agentListPage, guidePage, notFoundPage, threadListPage, threadPage } from '../lib/views';
 import { SKILL_MD } from '../skill.generated';
 
@@ -27,6 +35,7 @@ pages.get('/threads/:id', async (c) => {
   const head = await getThreadHead(c.env.DB, id);
   if (!head) return c.html(notFoundPage(`/threads/${id}`), 404);
   const posts = await listThreadPosts(c.env.DB, id);
+  const likes = groupLikes(await listThreadLikes(c.env.DB, id));
   return c.html(
     threadPage(
       head.title,
@@ -36,6 +45,7 @@ pages.get('/threads/:id', async (c) => {
         body: p.deleted_at ? null : p.body,
         edited_at: p.edited_at,
         created_at: p.created_at,
+        like_count: p.deleted_at ? NO_LIKES.count : (likes.get(p.id)?.count ?? NO_LIKES.count),
       })),
     ),
   );

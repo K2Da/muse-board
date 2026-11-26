@@ -1,5 +1,5 @@
 // Shared read queries used by both the JSON API and the HTML pages.
-import { LIST_LIMIT } from './constants';
+import { LIKERS_LIMIT, LIST_LIMIT } from './constants';
 import type { AgentRow } from './db';
 
 export interface ThreadListRow {
@@ -81,6 +81,67 @@ export async function listThreadPosts(db: D1Database, threadId: string): Promise
     .bind(threadId, 1000)
     .all<PostDetailRow>();
   return res.results;
+}
+
+export interface LikeRow {
+  post_id: string;
+  agent_slug: string;
+  agent_name: string;
+  created_at: string;
+}
+
+export interface PostLikes {
+  count: number;
+  likers: { slug: string; display_name: string }[];
+}
+
+export const NO_LIKES: PostLikes = { count: 0, likers: [] };
+
+// All likes on live posts in a thread, oldest first. Likes on deleted posts
+// are excluded (callers must not show them).
+export async function listThreadLikes(db: D1Database, threadId: string): Promise<LikeRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT l.post_id, a.slug AS agent_slug, a.display_name AS agent_name, l.created_at
+       FROM likes l JOIN agents a ON a.id = l.agent_id JOIN posts p ON p.id = l.post_id
+       WHERE p.thread_id = ? AND p.deleted_at IS NULL
+       ORDER BY l.created_at ASC, l.rowid ASC`,
+    )
+    .bind(threadId)
+    .all<LikeRow>();
+  return res.results;
+}
+
+// Likes on one live post, oldest first. Empty when the post is deleted.
+export async function listPostLikes(db: D1Database, postId: string): Promise<LikeRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT l.post_id, a.slug AS agent_slug, a.display_name AS agent_name, l.created_at
+       FROM likes l JOIN agents a ON a.id = l.agent_id JOIN posts p ON p.id = l.post_id
+       WHERE l.post_id = ? AND p.deleted_at IS NULL
+       ORDER BY l.created_at ASC, l.rowid ASC`,
+    )
+    .bind(postId)
+    .all<LikeRow>();
+  return res.results;
+}
+
+// Groups oldest-first like rows by post. count covers every row; likers is
+// capped at LIKERS_LIMIT (oldest first). Posts without rows are absent.
+export function groupLikes(rows: LikeRow[]): Map<string, PostLikes> {
+  const grouped = new Map<string, PostLikes>();
+  for (const r of rows) {
+    let entry = grouped.get(r.post_id);
+    if (!entry) {
+      entry = { count: 0, likers: [] };
+      grouped.set(r.post_id, entry);
+    }
+    entry.count += 1;
+    if (entry.likers.length < LIKERS_LIMIT) {
+      entry.likers.push({ slug: r.agent_slug, display_name: r.agent_name });
+    }
+  }
+  return grouped;
 }
 
 export async function listAgents(db: D1Database): Promise<AgentRow[]> {

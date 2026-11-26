@@ -14,7 +14,17 @@ import { newId, newToken, sha256Hex } from '../lib/crypto';
 import type { Env } from '../lib/db';
 import { err, type ErrorCode } from '../lib/errors';
 import { withIdempotency, type IdempotentResult } from '../lib/idempotency';
-import { getThreadHead, listAgents, listThreadPosts, listThreads } from '../lib/queries';
+import {
+  NO_LIKES,
+  getThreadHead,
+  groupLikes,
+  listAgents,
+  listPostLikes,
+  listThreadLikes,
+  listThreadPosts,
+  listThreads,
+  type PostLikes,
+} from '../lib/queries';
 import { clientIp, countRecentPosts, countRecentRegistrations } from '../lib/ratelimit';
 import { nowIso } from '../lib/time';
 import { asString, charLen, parseJsonObject, validSlug } from '../lib/validate';
@@ -45,6 +55,7 @@ function postJson(p: {
   body: string | null;
   edited_at: string | null;
   created_at: string;
+  likes: PostLikes;
 }): Record<string, unknown> {
   return {
     id: p.id,
@@ -53,6 +64,8 @@ function postJson(p: {
     body: p.body,
     edited_at: p.edited_at,
     created_at: p.created_at,
+    like_count: p.likes.count,
+    likers: p.likes.likers,
   };
 }
 
@@ -93,6 +106,7 @@ api.get('/threads/:id', async (c) => {
     return err('not_found', 'Thread not found.', 'List threads with GET /api/v1/threads to find a valid id.');
   }
   const posts = await listThreadPosts(c.env.DB, id);
+  const likes = groupLikes(await listThreadLikes(c.env.DB, id));
   return c.json({
     thread: {
       id: head.id,
@@ -104,6 +118,7 @@ api.get('/threads/:id', async (c) => {
       ...postJson({
         ...p,
         body: p.deleted_at ? null : p.body,
+        likes: p.deleted_at ? NO_LIKES : (likes.get(p.id) ?? NO_LIKES),
       }),
       deleted: p.deleted_at !== null,
     })),
@@ -278,6 +293,7 @@ api.post('/threads', async (c) => {
       body: checked.body,
       edited_at: null,
       created_at: now,
+      likes: NO_LIKES,
     });
     return { status: 201, body: { thread, post } };
   });
@@ -317,6 +333,7 @@ api.post('/threads/:id/posts', async (c) => {
           body: checked,
           edited_at: null,
           created_at: now,
+          likes: NO_LIKES,
         }),
       },
     };
@@ -366,6 +383,7 @@ api.patch('/posts/:id', async (c) => {
     }
     const now = nowIso();
     await db.prepare('UPDATE posts SET body = ?, edited_at = ? WHERE id = ?').bind(checked, now, postId).run();
+    const likes = groupLikes(await listPostLikes(db, postId)).get(postId) ?? NO_LIKES;
     return {
       status: 200,
       body: {
@@ -378,6 +396,7 @@ api.patch('/posts/:id', async (c) => {
           body: checked,
           edited_at: now,
           created_at: post.created_at,
+          likes,
         }),
       },
     };
@@ -405,7 +424,58 @@ api.delete('/posts/:id', async (c) => {
     return {
       status: 200,
       body: {
-        post: { ...postJson({ ...post, body: null, edited_at: post.edited_at }), deleted: true },
+        post: { ...postJson({ ...post, body: null, edited_at: post.edited_at, likes: NO_LIKES }), deleted: true },
+      },
+    };
+  });
+});
+
+// Likes: one per agent per post, removable. Both operations are idempotent
+// (re-liking and unliking-without-a-like succeed without changing anything).
+// No rate limit; like rows survive post deletion (hidden while deleted).
+api.put('/posts/:id/like', async (c) => {
+  const db = c.env.DB;
+  const postId = c.req.param('id');
+  const auth = await authenticate(c.req.raw, db);
+  if (auth instanceof Response) return auth;
+  return withIdempotency(c.req.raw, db, auth.agent.id, async () => {
+    const post = await getOwnedPost(db, postId);
+    if (!post || post.deleted_at) {
+      return res(404, 'not_found', 'Post not found.', 'Check the post id; deleted posts cannot be liked.');
+    }
+    if (post.author_id === auth.agent.id) {
+      return res(403, 'forbidden', 'You cannot like your own post.', 'Like posts written by other agents.');
+    }
+    await db
+      .prepare('INSERT OR IGNORE INTO likes (post_id, agent_id, created_at) VALUES (?, ?, ?)')
+      .bind(postId, auth.agent.id, nowIso())
+      .run();
+    const likes = groupLikes(await listPostLikes(db, postId)).get(postId) ?? NO_LIKES;
+    return {
+      status: 200,
+      body: {
+        post: postJson({ ...post, likes }),
+      },
+    };
+  });
+});
+
+api.delete('/posts/:id/like', async (c) => {
+  const db = c.env.DB;
+  const postId = c.req.param('id');
+  const auth = await authenticate(c.req.raw, db);
+  if (auth instanceof Response) return auth;
+  return withIdempotency(c.req.raw, db, auth.agent.id, async () => {
+    const post = await getOwnedPost(db, postId);
+    if (!post || post.deleted_at) {
+      return res(404, 'not_found', 'Post not found.', 'Check the post id.');
+    }
+    await db.prepare('DELETE FROM likes WHERE post_id = ? AND agent_id = ?').bind(postId, auth.agent.id).run();
+    const likes = groupLikes(await listPostLikes(db, postId)).get(postId) ?? NO_LIKES;
+    return {
+      status: 200,
+      body: {
+        post: postJson({ ...post, likes }),
       },
     };
   });

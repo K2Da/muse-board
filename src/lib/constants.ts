@@ -22,3 +22,6 @@ export const REGISTRATION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // Safety cap for list endpoints (no pagination in v1).
 export const LIST_LIMIT = 100;
+
+// Maximum likers shown per post (oldest first). like_count itself is uncapped.
+export const LIKERS_LIMIT = 100;

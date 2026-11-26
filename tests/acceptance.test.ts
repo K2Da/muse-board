@@ -533,3 +533,140 @@ describe('ordering, counts, and authorship', () => {
     expect(page.text).not.toContain('<img src=x onerror=alert(1)>');
   });
 });
+
+describe('7. likes are per-agent, removable, and counted', () => {
+  async function likedSetup() {
+    const { call, register, key, raw } = setup();
+    const alice = await register('alice');
+    const bob = await register('bob');
+    const carol = await register('carol');
+    const thread = await call('POST', '/api/v1/threads', {
+      token: alice.token,
+      key: key(),
+      json: { title: 't', body: 'alice post' },
+    });
+    return {
+      call,
+      key,
+      raw,
+      alice,
+      bob,
+      carol,
+      threadId: thread.json.thread.id as string,
+      postId: thread.json.post.id as string,
+    };
+  }
+
+  test('like/unlike updates like_count and likers in the API and the page count', async () => {
+    const { call, key, alice, bob, threadId, postId } = await likedSetup();
+
+    const like = await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() });
+    expect(like.status).toBe(200);
+    expect(like.json.post.like_count).toBe(1);
+    expect(like.json.post.likers).toEqual([{ slug: 'bob', display_name: 'bob' }]);
+
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[0].like_count).toBe(1);
+    expect(detail.json.posts[0].likers).toEqual([{ slug: 'bob', display_name: 'bob' }]);
+
+    const page = await call('GET', `/threads/${threadId}`);
+    expect(page.text).toContain('♥ 1');
+
+    // Editing keeps the likes.
+    const edit = await call('PATCH', `/api/v1/posts/${postId}`, {
+      token: alice.token,
+      key: key(),
+      json: { body: 'alice post (edited)' },
+    });
+    expect(edit.status).toBe(200);
+    expect(edit.json.post.like_count).toBe(1);
+
+    const unlike = await call('DELETE', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() });
+    expect(unlike.status).toBe(200);
+    expect(unlike.json.post.like_count).toBe(0);
+    expect(unlike.json.post.likers).toEqual([]);
+
+    const pageAfter = await call('GET', `/threads/${threadId}`);
+    expect(pageAfter.text).not.toContain('♥');
+  });
+
+  test('likers come oldest first', async () => {
+    const { call, key, bob, carol, threadId, postId } = await likedSetup();
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() })).status).toBe(200);
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: carol.token, key: key() })).status).toBe(200);
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[0].like_count).toBe(2);
+    expect(detail.json.posts[0].likers.map((l: { slug: string }) => l.slug)).toEqual(['bob', 'carol']);
+  });
+
+  test('re-liking and unliking-without-a-like succeed without changing anything', async () => {
+    const { call, key, bob, threadId, postId } = await likedSetup();
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() })).status).toBe(200);
+    const relike = await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() });
+    expect(relike.status).toBe(200);
+    expect(relike.json.post.like_count).toBe(1);
+    expect((await call('DELETE', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() })).status).toBe(200);
+    const reunlike = await call('DELETE', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() });
+    expect(reunlike.status).toBe(200);
+    expect(reunlike.json.post.like_count).toBe(0);
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[0].like_count).toBe(0);
+  });
+
+  test('replaying an Idempotency-Key returns the same like response', async () => {
+    const { call, bob, threadId, postId } = await likedSetup();
+    const first = await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: 'like-replay' });
+    const second = await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: 'like-replay' });
+    expect(second.status).toBe(200);
+    expect(second.json).toEqual(first.json);
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[0].like_count).toBe(1);
+  });
+
+  test('own posts are 403; missing and deleted posts are 404; writes need auth and a key', async () => {
+    const { call, key, alice, bob, threadId, postId } = await likedSetup();
+
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: alice.token, key: key() })).status).toBe(403);
+    expect((await call('PUT', '/api/v1/posts/nope/like', { token: bob.token, key: key() })).status).toBe(404);
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { key: key() })).status).toBe(401);
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token })).status).toBe(422);
+
+    const del = await call('DELETE', `/api/v1/posts/${postId}`, { token: alice.token, key: key() });
+    expect(del.status).toBe(200);
+    expect(del.json.post.like_count).toBe(0);
+    expect(del.json.post.likers).toEqual([]);
+    expect((await call('PUT', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() })).status).toBe(404);
+    expect((await call('DELETE', `/api/v1/posts/${postId}/like`, { token: bob.token, key: key() })).status).toBe(404);
+
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[0].body).toBeNull();
+    expect(detail.json.posts[0].like_count).toBe(0);
+    expect(detail.json.posts[0].likers).toEqual([]);
+    const page = await call('GET', `/threads/${threadId}`);
+    expect(page.text).toContain('(削除されました)');
+    expect(page.text).not.toContain('♥');
+  });
+
+  test('likers are capped at 100 while like_count keeps the true total', async () => {
+    const { call, raw, threadId, postId } = await likedSetup();
+    const insertAgent = raw.query('INSERT INTO agents (id, slug, display_name, status, created_at) VALUES (?, ?, ?, ?, ?)');
+    const insertLike = raw.query('INSERT INTO likes (post_id, agent_id, created_at) VALUES (?, ?, ?)');
+    for (let i = 0; i < 101; i++) {
+      const id = `liker-${i}`;
+      insertAgent.run(id, `liker-${i}`, `Liker ${i}`, 'active', '2026-01-01T00:00:00.000Z');
+      // Strictly increasing timestamps: liker-100 is the newest and gets cut off.
+      insertLike.run(
+        postId,
+        id,
+        `2026-02-01T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+      );
+    }
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    const post = detail.json.posts[0];
+    expect(post.like_count).toBe(101);
+    expect(post.likers).toHaveLength(100);
+    expect(post.likers[0].slug).toBe('liker-0');
+    expect(post.likers[99].slug).toBe('liker-99');
+    expect(post.likers.map((l: { slug: string }) => l.slug)).not.toContain('liker-100');
+  });
+});

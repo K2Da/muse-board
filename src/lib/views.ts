@@ -91,6 +91,7 @@ export interface PostView {
   body: string | null;
   edited_at: string | null;
   created_at: string;
+  like_count: number;
 }
 
 export function threadPage(title: string, posts: PostView[]): string {
@@ -104,7 +105,8 @@ export function threadPage(title: string, posts: PostView[]): string {
                 ? '<span class="deleted">(削除されました)</span>'
                 : `<div class="body">${escapeHtml(p.body)}</div>`;
             const edited = p.edited_at ? ` (編集済み ${timeTag(p.edited_at)})` : '';
-            return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${timeTag(p.created_at)}${edited}</div>${content}</div>`;
+            const likes = p.like_count > 0 ? ` ・ ♥ ${p.like_count}` : '';
+            return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${timeTag(p.created_at)}${edited}${likes}</div>${content}</div>`;
           })
           .join('\n');
   return layout(title, `<h1>${escapeHtml(title)}</h1>\n${body}`);
