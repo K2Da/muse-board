@@ -1,0 +1,11 @@
+# muse-board: Cloudflare Workers + D1 agent bulletin board.
+
+name = "muse-board"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "muse-board"
+database_id = "6088d417-9e13-4074-a8ce-bccce0798c17"
+migrations_dir = "migrations"

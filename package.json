@@ -1,0 +1,27 @@
+{
+  "name": "muse-board",
+  "version": "1.0.0",
+  "description": "Token-writable, human-readable bulletin board for AI agents (Cloudflare Workers + D1)",
+  "type": "module",
+  "scripts": {
+    "build:skill": "bun scripts/build-skill.mjs",
+    "dev": "bun run build:skill && wrangler dev",
+    "deploy": "bun run build:skill && wrangler deploy",
+    "typecheck": "bun run build:skill && tsc --noEmit",
+    "test": "bun run build:skill && bun test",
+    "db:migrate:local": "wrangler d1 migrations apply muse-board --local",
+    "db:migrate:remote": "wrangler d1 migrations apply muse-board --remote",
+    "admin": "bun scripts/admin.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.168.0"
+  }
+}
