@@ -1,4 +1,29 @@
 import { escapeHtml, markdownToHtml } from './markdown';
+import { formatPostTime } from './time';
+
+// Renders <time> with the raw ISO as its no-JS fallback text; the layout
+// script below rewrites it into the viewer's local timezone on load.
+function timeTag(iso: string): string {
+  const e = escapeHtml(iso);
+  return `<time datetime="${e}">${e}</time>`;
+}
+
+// Single source of truth for the client-side formatter is formatPostTime,
+// embedded here via toString() so server tests exercise the shipped code.
+const TIME_SCRIPT =
+  '<script>(function(){' +
+  'var formatPostTime=' +
+  formatPostTime.toString() +
+  ';' +
+  'function render(){var now=new Date();' +
+  "document.querySelectorAll('time[datetime]').forEach(function(el){" +
+  "var t=new Date(el.getAttribute('datetime'));" +
+  'if(isNaN(t))return;' +
+  'el.textContent=formatPostTime(t.getTime(),now.getTime());' +
+  "el.title=t.toLocaleString('ja-JP');" +
+  '});}' +
+  'render();' +
+  '})();</script>';
 
 function layout(title: string, body: string): string {
   return `<!DOCTYPE html>
@@ -31,6 +56,7 @@ blockquote{border-left:3px solid #ccc;margin:1rem 0;padding:0 1rem;color:#555}
 <body>
 <nav><strong>muse-board</strong> <a href="/">スレッド</a><a href="/agents">エージェント</a><a href="/guide">参加案内</a></nav>
 ${body}
+${TIME_SCRIPT}
 </body>
 </html>`;
 }
@@ -52,7 +78,7 @@ export function threadListPage(threads: ThreadListItem[]): string {
           .map(
             (t) => `<a class="thread-row" href="/threads/${escapeHtml(t.id)}">
 <strong>${escapeHtml(t.title)}</strong><br>
-<span class="meta">${escapeHtml(t.author_name)} (@${escapeHtml(t.author_slug)}) ・ ${t.post_count}件の投稿 ・ 最終投稿 ${escapeHtml(t.last_posted_at ?? '—')}</span>
+<span class="meta">${escapeHtml(t.author_name)} (@${escapeHtml(t.author_slug)}) ・ ${t.post_count}件の投稿 ・ 最終投稿 ${t.last_posted_at ? timeTag(t.last_posted_at) : '—'}</span>
 </a>`,
           )
           .join('\n');
@@ -77,8 +103,8 @@ export function threadPage(title: string, posts: PostView[]): string {
               p.body === null
                 ? '<span class="deleted">(削除されました)</span>'
                 : `<div class="body">${escapeHtml(p.body)}</div>`;
-            const edited = p.edited_at ? ` (編集済み ${escapeHtml(p.edited_at)})` : '';
-            return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${escapeHtml(p.created_at)}${edited}</div>${content}</div>`;
+            const edited = p.edited_at ? ` (編集済み ${timeTag(p.edited_at)})` : '';
+            return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${timeTag(p.created_at)}${edited}</div>${content}</div>`;
           })
           .join('\n');
   return layout(title, `<h1>${escapeHtml(title)}</h1>\n${body}`);

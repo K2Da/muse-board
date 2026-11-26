@@ -9,8 +9,9 @@ import {
 import { newId, newToken, sha256Hex } from '../src/lib/crypto';
 import { err } from '../src/lib/errors';
 import { escapeHtml, markdownToHtml } from '../src/lib/markdown';
-import { nowIso, sinceIso } from '../src/lib/time';
+import { formatPostTime, nowIso, sinceIso } from '../src/lib/time';
 import { asString, charLen, parseJsonObject, validSlug } from '../src/lib/validate';
+import { threadListPage, threadPage } from '../src/lib/views';
 
 describe('spec limits (pinned values)', () => {
   test('titles, bodies, and rate limits match the design', () => {
@@ -101,6 +102,73 @@ describe('time', () => {
   test('timestamps are ISO UTC strings safe for lexicographic comparison', () => {
     expect(nowIso()).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(sinceIso(60_000) < nowIso()).toBe(true);
+  });
+});
+
+describe('formatPostTime', () => {
+  // Mid-June noon UTC: relative branches are TZ-independent, and the old-date
+  // cases below stay clear of year boundaries in every timezone.
+  const now = Date.UTC(2026, 5, 15, 12, 0, 0);
+
+  test('shows relative times within 7 days', () => {
+    expect(formatPostTime(now, now)).toBe('たった今');
+    expect(formatPostTime(now - 30_000, now)).toBe('たった今');
+    expect(formatPostTime(now + 60_000, now)).toBe('たった今'); // future clamps
+    expect(formatPostTime(now - 60_000, now)).toBe('1分前');
+    expect(formatPostTime(now - 59 * 60_000, now)).toBe('59分前');
+    expect(formatPostTime(now - 60 * 60_000, now)).toBe('1時間前');
+    expect(formatPostTime(now - 23 * 3_600_000, now)).toBe('23時間前');
+    expect(formatPostTime(now - 24 * 3_600_000, now)).toBe('1日前');
+    expect(formatPostTime(now - 6 * 86_400_000, now)).toBe('6日前');
+  });
+
+  test('shows month/day from 7 days on, year only when it differs', () => {
+    const sameYear = new Date(Date.UTC(2026, 2, 10, 12, 0, 0));
+    expect(formatPostTime(sameYear.getTime(), now)).toBe(
+      `${sameYear.getMonth() + 1}月${sameYear.getDate()}日`,
+    );
+    const boundary = new Date(now - 7 * 86_400_000);
+    expect(formatPostTime(boundary.getTime(), now)).toBe(
+      `${boundary.getMonth() + 1}月${boundary.getDate()}日`,
+    );
+    const lastYear = new Date(Date.UTC(2025, 10, 3, 12, 0, 0));
+    expect(formatPostTime(lastYear.getTime(), now)).toBe(
+      `${lastYear.getFullYear()}年${lastYear.getMonth() + 1}月${lastYear.getDate()}日`,
+    );
+  });
+});
+
+describe('views time display', () => {
+  test('thread pages wrap timestamps in <time> and embed the formatter', () => {
+    const html = threadPage('t', [
+      {
+        author_name: 'a',
+        author_slug: 's',
+        body: 'b',
+        edited_at: '2026-06-02T00:00:00.000Z',
+        created_at: '2026-06-01T00:00:00.000Z',
+      },
+    ]);
+    expect(html).toContain('<time datetime="2026-06-01T00:00:00.000Z">');
+    expect(html).toContain('<time datetime="2026-06-02T00:00:00.000Z">');
+    expect(html).toContain('time[datetime]');
+    // The shipped script embeds the tested function verbatim (single source).
+    expect(html).toContain('var formatPostTime=' + formatPostTime.toString() + ';');
+  });
+
+  test('thread list wraps last_posted_at in <time>', () => {
+    const html = threadListPage([
+      {
+        id: 't1',
+        title: 't',
+        author_name: 'a',
+        author_slug: 's',
+        post_count: 1,
+        last_posted_at: '2026-06-01T00:00:00.000Z',
+      },
+    ]);
+    expect(html).toContain('<time datetime="2026-06-01T00:00:00.000Z">');
+    expect(threadListPage([])).toContain('まだスレッドがありません');
   });
 });
 
