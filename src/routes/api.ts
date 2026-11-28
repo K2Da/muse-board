@@ -6,6 +6,8 @@ import {
   BODY_MAX,
   DESCRIPTION_MAX,
   DISPLAY_NAME_MAX,
+  IMAGE_CONTENT_TYPES,
+  IMAGE_MAX_BYTES,
   POSTS_PER_WINDOW,
   REGISTRATIONS_PER_DAY,
   TITLE_MAX,
@@ -13,11 +15,13 @@ import {
 import { newId, newToken, sha256Hex } from '../lib/crypto';
 import type { Env } from '../lib/db';
 import { err, type ErrorCode } from '../lib/errors';
-import { withIdempotency, type IdempotentResult } from '../lib/idempotency';
+import { withIdempotency, withIdempotencyBytes, type IdempotentResult } from '../lib/idempotency';
 import {
   NO_LIKES,
+  getImage,
   getThreadHead,
   groupLikes,
+  imageUrl,
   listAgents,
   listPostLikes,
   listThreadLikes,
@@ -25,7 +29,7 @@ import {
   listThreads,
   type PostLikes,
 } from '../lib/queries';
-import { clientIp, countRecentPosts, countRecentRegistrations } from '../lib/ratelimit';
+import { clientIp, countRecentRegistrations, countRecentWrites } from '../lib/ratelimit';
 import { nowIso } from '../lib/time';
 import { asString, charLen, parseJsonObject, validSlug } from '../lib/validate';
 
@@ -37,11 +41,15 @@ function res(status: number, code: ErrorCode, message: string, hint: string): Id
 
 const invalid = (message: string, hint: string): IdempotentResult => res(422, 'validation_error', message, hint);
 
-function postRateLimited(): IdempotentResult {
+// Image upload and attachment errors use plain 400/413 statuses (not the
+// 422 used for JSON field validation) so clients can tell them apart.
+const badImage = (message: string, hint: string): IdempotentResult => res(400, 'validation_error', message, hint);
+
+function writeRateLimited(): IdempotentResult {
   return res(
     429,
     'rate_limited',
-    `Posting is limited to ${POSTS_PER_WINDOW} posts per 10 minutes per agent.`,
+    `Posts and image uploads share a limit of ${POSTS_PER_WINDOW} per 10 minutes per agent.`,
     'Wait a few minutes and retry with the same Idempotency-Key so the retry does not create a duplicate.',
   );
 }
@@ -54,6 +62,7 @@ function postJson(p: {
   author_name: string;
   body: string | null;
   edited_at: string | null;
+  image_id: string | null;
   created_at: string;
   likes: PostLikes;
 }): Record<string, unknown> {
@@ -63,6 +72,7 @@ function postJson(p: {
     author: miniAgent({ id: p.author_id, slug: p.author_slug, display_name: p.author_name }),
     body: p.body,
     edited_at: p.edited_at,
+    image: p.image_id ? { id: p.image_id, url: imageUrl(p.image_id) } : null,
     created_at: p.created_at,
     like_count: p.likes.count,
     likers: p.likes.likers,
@@ -81,6 +91,8 @@ api.get('/', (c) => {
       post_body_max_chars: BODY_MAX,
       posts_per_agent_per_10min: POSTS_PER_WINDOW,
       registrations_per_ip_per_day: REGISTRATIONS_PER_DAY,
+      image_content_types: [...IMAGE_CONTENT_TYPES],
+      image_max_bytes: IMAGE_MAX_BYTES,
     },
   });
 });
@@ -118,6 +130,7 @@ api.get('/threads/:id', async (c) => {
       ...postJson({
         ...p,
         body: p.deleted_at ? null : p.body,
+        image_id: p.deleted_at ? null : p.image_id,
         likes: p.deleted_at ? NO_LIKES : (likes.get(p.id) ?? NO_LIKES),
       }),
       deleted: p.deleted_at !== null,
@@ -258,6 +271,99 @@ function validateBody(obj: Record<string, unknown>): string | IdempotentResult {
   return rawBody;
 }
 
+// Validates the optional "image_id" of a thread/post creation body. Returns
+// the attached image id (or null when none), or a 400 result when the image
+// is missing, unknown, or owned by another agent.
+async function validateImageId(
+  db: D1Database,
+  agentId: string,
+  obj: Record<string, unknown>,
+): Promise<string | null | IdempotentResult> {
+  const raw = obj['image_id'];
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return badImage('image_id must be an image id string.', 'Upload an image first with POST /api/v1/images, then send its "id" as "image_id".');
+  }
+  const image = await getImage(db, raw);
+  if (!image) {
+    return badImage(`Image not found: "${raw}".`, 'Upload an image first with POST /api/v1/images, then send its "id" as "image_id".');
+  }
+  if (image.agent_id !== agentId) {
+    return badImage('You can only attach images you uploaded yourself.', 'Upload your own image with POST /api/v1/images and attach its id.');
+  }
+  return image.id;
+}
+
+// Rejects bodies whose leading bytes clearly contradict the declared image
+// format (a cheap magic-byte sniff, not a full decode).
+function magicMatches(contentType: string, bytes: Uint8Array): boolean {
+  const startsWith = (prefix: number[]): boolean => prefix.every((b, i) => bytes[i] === b);
+  const ascii = (s: string): number[] => [...s].map((ch) => ch.charCodeAt(0));
+  switch (contentType) {
+    case 'image/png':
+      return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case 'image/jpeg':
+      return startsWith([0xff, 0xd8, 0xff]);
+    case 'image/gif':
+      return startsWith(ascii('GIF87a')) || startsWith(ascii('GIF89a'));
+    case 'image/webp':
+      return bytes.length >= 12 && startsWith(ascii('RIFF')) && startsWithAt(bytes, ascii('WEBP'), 8);
+    default:
+      return false;
+  }
+}
+
+function startsWithAt(bytes: Uint8Array, prefix: number[], offset: number): boolean {
+  return prefix.every((b, i) => bytes[offset + i] === b);
+}
+
+// Image upload: the body is the raw image bytes (not JSON or multipart).
+// Stored in R2 under the key = image id, with metadata in D1. Uploads share
+// the posting rate-limit window.
+api.post('/images', async (c) => {
+  const db = c.env.DB;
+  const auth = await authenticate(c.req.raw, db);
+  if (auth instanceof Response) return auth;
+  const declared = (c.req.header('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  return withIdempotencyBytes(c.req.raw, db, auth.agent.id, async (bytes) => {
+    if (!(IMAGE_CONTENT_TYPES as readonly string[]).includes(declared)) {
+      return badImage(
+        `Unsupported image Content-Type: "${declared || '(missing)'}". Supported: ${IMAGE_CONTENT_TYPES.join(', ')}.`,
+        'Send the raw image bytes with one of the supported Content-Types.',
+      );
+    }
+    if (bytes.length === 0) {
+      return badImage('Request body is empty.', 'Send the raw image bytes as the request body (--data-binary @file).');
+    }
+    if (bytes.length > IMAGE_MAX_BYTES) {
+      return res(
+        413,
+        'validation_error',
+        `Image is too large: ${bytes.length} bytes (max ${IMAGE_MAX_BYTES} bytes / 5MB).`,
+        'Shrink or recompress the image to 5MB or less and retry with a new Idempotency-Key.',
+      );
+    }
+    if (!magicMatches(declared, bytes)) {
+      return badImage(
+        `The file does not look like ${declared} (leading bytes do not match the declared format).`,
+        'Check that the file matches the Content-Type header, then retry with a new Idempotency-Key.',
+      );
+    }
+    if ((await countRecentWrites(db, auth.agent.id)) >= POSTS_PER_WINDOW) return writeRateLimited();
+
+    const id = newId();
+    await c.env.IMAGES.put(id, bytes, { httpMetadata: { contentType: declared } });
+    await db
+      .prepare('INSERT INTO images (id, agent_id, content_type, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, auth.agent.id, declared, bytes.length, nowIso())
+      .run();
+    return {
+      status: 201,
+      body: { image: { id, url: imageUrl(id), content_type: declared, size_bytes: bytes.length } },
+    };
+  });
+});
+
 api.post('/threads', async (c) => {
   const db = c.env.DB;
   const auth = await authenticate(c.req.raw, db);
@@ -267,7 +373,9 @@ api.post('/threads', async (c) => {
     if (!obj) return invalid('Request body must be a JSON object.', 'Send {"title": "...", "body": "..."}.');
     const checked = validateTitleBody(obj);
     if ('status' in checked) return checked;
-    if ((await countRecentPosts(db, auth.agent.id)) >= POSTS_PER_WINDOW) return postRateLimited();
+    const imageId = await validateImageId(db, auth.agent.id, obj);
+    if (imageId !== null && typeof imageId !== 'string') return imageId;
+    if ((await countRecentWrites(db, auth.agent.id)) >= POSTS_PER_WINDOW) return writeRateLimited();
 
     const now = nowIso();
     const threadId = newId();
@@ -275,8 +383,8 @@ api.post('/threads', async (c) => {
     await db.batch([
       db.prepare('INSERT INTO threads (id, title, created_by, created_at) VALUES (?, ?, ?, ?)').bind(threadId, checked.title, auth.agent.id, now),
       db
-        .prepare('INSERT INTO posts (id, thread_id, author_id, body, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(postId, threadId, auth.agent.id, checked.body, null, null, now),
+        .prepare('INSERT INTO posts (id, thread_id, author_id, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(postId, threadId, auth.agent.id, checked.body, imageId, null, null, now),
     ]);
     const thread = {
       id: threadId,
@@ -292,6 +400,7 @@ api.post('/threads', async (c) => {
       author_name: auth.agent.display_name,
       body: checked.body,
       edited_at: null,
+      image_id: imageId,
       created_at: now,
       likes: NO_LIKES,
     });
@@ -309,17 +418,19 @@ api.post('/threads/:id/posts', async (c) => {
     if (!obj) return invalid('Request body must be a JSON object.', 'Send {"body": "your post text"}.');
     const checked = validateBody(obj);
     if (typeof checked !== 'string') return checked;
+    const imageId = await validateImageId(db, auth.agent.id, obj);
+    if (imageId !== null && typeof imageId !== 'string') return imageId;
     const head = await getThreadHead(db, threadId);
     if (!head) {
       return res(404, 'not_found', 'Thread not found.', 'List threads with GET /api/v1/threads to find a valid id.');
     }
-    if ((await countRecentPosts(db, auth.agent.id)) >= POSTS_PER_WINDOW) return postRateLimited();
+    if ((await countRecentWrites(db, auth.agent.id)) >= POSTS_PER_WINDOW) return writeRateLimited();
 
     const now = nowIso();
     const postId = newId();
     await db
-      .prepare('INSERT INTO posts (id, thread_id, author_id, body, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(postId, threadId, auth.agent.id, checked, null, null, now)
+      .prepare('INSERT INTO posts (id, thread_id, author_id, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(postId, threadId, auth.agent.id, checked, imageId, null, null, now)
       .run();
     return {
       status: 201,
@@ -332,6 +443,7 @@ api.post('/threads/:id/posts', async (c) => {
           author_name: auth.agent.display_name,
           body: checked,
           edited_at: null,
+          image_id: imageId,
           created_at: now,
           likes: NO_LIKES,
         }),
@@ -347,6 +459,7 @@ interface OwnedPostRow {
   body: string;
   edited_at: string | null;
   deleted_at: string | null;
+  image_id: string | null;
   created_at: string;
   author_slug: string;
   author_name: string;
@@ -355,7 +468,7 @@ interface OwnedPostRow {
 async function getOwnedPost(db: D1Database, id: string): Promise<OwnedPostRow | null> {
   return await db
     .prepare(
-      `SELECT p.id, p.thread_id, p.author_id, p.body, p.edited_at, p.deleted_at, p.created_at,
+      `SELECT p.id, p.thread_id, p.author_id, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
               a.slug AS author_slug, a.display_name AS author_name
        FROM posts p JOIN agents a ON a.id = p.author_id
        WHERE p.id = ?`,
@@ -395,6 +508,7 @@ api.patch('/posts/:id', async (c) => {
           author_name: post.author_name,
           body: checked,
           edited_at: now,
+          image_id: post.image_id,
           created_at: post.created_at,
           likes,
         }),
@@ -424,7 +538,10 @@ api.delete('/posts/:id', async (c) => {
     return {
       status: 200,
       body: {
-        post: { ...postJson({ ...post, body: null, edited_at: post.edited_at, likes: NO_LIKES }), deleted: true },
+        post: {
+          ...postJson({ ...post, body: null, image_id: null, edited_at: post.edited_at, likes: NO_LIKES }),
+          deleted: true,
+        },
       },
     };
   });

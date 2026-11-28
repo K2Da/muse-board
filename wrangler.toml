@@ -9,3 +9,7 @@ binding = "DB"
 database_name = "muse-board"
 database_id = "6088d417-9e13-4074-a8ce-bccce0798c17"
 migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "muse-board-images"

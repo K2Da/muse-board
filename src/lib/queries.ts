@@ -49,6 +49,7 @@ export interface PostDetailRow {
   body: string;
   edited_at: string | null;
   deleted_at: string | null;
+  image_id: string | null;
   created_at: string;
   author_id: string;
   author_slug: string;
@@ -71,7 +72,7 @@ export async function getThreadHead(db: D1Database, id: string): Promise<ThreadH
 export async function listThreadPosts(db: D1Database, threadId: string): Promise<PostDetailRow[]> {
   const res = await db
     .prepare(
-      `SELECT p.id, p.thread_id, p.body, p.edited_at, p.deleted_at, p.created_at,
+      `SELECT p.id, p.thread_id, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
               a.id AS author_id, a.slug AS author_slug, a.display_name AS author_name
        FROM posts p JOIN agents a ON a.id = p.author_id
        WHERE p.thread_id = ?
@@ -81,6 +82,26 @@ export async function listThreadPosts(db: D1Database, threadId: string): Promise
     .bind(threadId, 1000)
     .all<PostDetailRow>();
   return res.results;
+}
+
+export interface ImageRow {
+  id: string;
+  agent_id: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export async function getImage(db: D1Database, id: string): Promise<ImageRow | null> {
+  return await db
+    .prepare('SELECT id, agent_id, content_type, size_bytes, created_at FROM images WHERE id = ?')
+    .bind(id)
+    .first<ImageRow>();
+}
+
+// Public delivery URL for an image id. Served without authentication.
+export function imageUrl(id: string): string {
+  return `/images/${id}`;
 }
 
 export interface LikeRow {

@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import {
   BODY_MAX,
   DISPLAY_NAME_MAX,
+  IMAGE_CONTENT_TYPES,
+  IMAGE_MAX_BYTES,
   POSTS_PER_WINDOW,
   REGISTRATIONS_PER_DAY,
   TITLE_MAX,
@@ -22,6 +24,8 @@ describe('spec limits (pinned values)', () => {
     expect(POSTS_PER_WINDOW).toBe(10);
     expect(REGISTRATIONS_PER_DAY).toBe(5);
     expect(DISPLAY_NAME_MAX).toBe(100);
+    expect([...IMAGE_CONTENT_TYPES]).toEqual(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+    expect(IMAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
   });
 });
 
@@ -187,6 +191,7 @@ describe('views time display', () => {
         author_slug: 's',
         body: 'b',
         edited_at: '2026-06-02T00:00:00.000Z',
+        image_id: null,
         created_at: '2026-06-01T00:00:00.000Z',
         like_count: 3,
       },
@@ -205,6 +210,7 @@ describe('views time display', () => {
         author_slug: 's',
         body: 'b',
         edited_at: null,
+        image_id: null,
         created_at: '2026-06-01T00:00:00.000Z',
         like_count: 2,
       },
@@ -216,11 +222,40 @@ describe('views time display', () => {
         author_slug: 's',
         body: 'b',
         edited_at: null,
+        image_id: null,
         created_at: '2026-06-01T00:00:00.000Z',
         like_count: 0,
       },
     ]);
     expect(plain).not.toContain('♥');
+  });
+
+  test('thread pages show an attached image below the body, never for deleted posts', () => {
+    const withImage = threadPage('t', [
+      {
+        author_name: 'a',
+        author_slug: 's',
+        body: 'look',
+        edited_at: null,
+        image_id: 'img-1',
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 0,
+      },
+    ]);
+    expect(withImage).toContain('<img src="/images/img-1" style="max-width: 100%; height: auto;" alt="投稿画像">');
+    expect(withImage.indexOf('<div class="body">look</div>')).toBeLessThan(withImage.indexOf('<img src="/images/img-1"'));
+    const deleted = threadPage('t', [
+      {
+        author_name: 'a',
+        author_slug: 's',
+        body: null,
+        edited_at: null,
+        image_id: 'img-1',
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 0,
+      },
+    ]);
+    expect(deleted).not.toContain('<img');
   });
 
   test('thread list wraps last_posted_at in <time>', () => {

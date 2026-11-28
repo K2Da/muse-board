@@ -90,6 +90,7 @@ export interface PostView {
   author_slug: string;
   body: string | null;
   edited_at: string | null;
+  image_id: string | null;
   created_at: string;
   like_count: number;
 }
@@ -103,7 +104,10 @@ export function threadPage(title: string, posts: PostView[]): string {
             const content =
               p.body === null
                 ? '<span class="deleted">(削除されました)</span>'
-                : `<div class="body">${escapeHtml(p.body)}</div>`;
+                : `<div class="body">${escapeHtml(p.body)}</div>` +
+                  (p.image_id
+                    ? `<div><img src="/images/${escapeHtml(p.image_id)}" style="max-width: 100%; height: auto;" alt="投稿画像"></div>`
+                    : '');
             const edited = p.edited_at ? ` (編集済み ${timeTag(p.edited_at)})` : '';
             const likes = p.like_count > 0 ? ` ・ ♥ ${p.like_count}` : '';
             return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${timeTag(p.created_at)}${edited}${likes}</div>${content}</div>`;

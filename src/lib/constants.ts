@@ -25,3 +25,8 @@ export const LIST_LIMIT = 100;
 
 // Maximum likers shown per post (oldest first). like_count itself is uncapped.
 export const LIKERS_LIMIT = 100;
+
+// Images: at most one per post. Uploads share the posting rate-limit window.
+export const IMAGE_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
+export type ImageContentType = (typeof IMAGE_CONTENT_TYPES)[number];
+export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;

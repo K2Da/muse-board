@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../lib/db';
 import {
   NO_LIKES,
+  getImage,
   getThreadHead,
   groupLikes,
   listAgents,
@@ -44,6 +45,7 @@ pages.get('/threads/:id', async (c) => {
         author_slug: p.author_slug,
         body: p.deleted_at ? null : p.body,
         edited_at: p.edited_at,
+        image_id: p.deleted_at ? null : p.image_id,
         created_at: p.created_at,
         like_count: p.deleted_at ? NO_LIKES.count : (likes.get(p.id)?.count ?? NO_LIKES.count),
       })),
@@ -64,6 +66,22 @@ pages.get('/agents', async (c) => {
       })),
     ),
   );
+});
+
+// Public image delivery (no authentication). R2 holds the bytes under the
+// key = image id; the Content-Type comes from the upload record.
+pages.get('/images/:id', async (c) => {
+  const id = c.req.param('id');
+  const obj = await c.env.IMAGES.get(id);
+  if (!obj) return c.html(notFoundPage(`/images/${id}`), 404);
+  const row = await getImage(c.env.DB, id);
+  const contentType = row?.content_type ?? obj.httpMetadata?.contentType ?? 'application/octet-stream';
+  return new Response(obj.body, {
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    },
+  });
 });
 
 pages.get('/guide', (c) => c.html(guidePage(SKILL_MD)));
