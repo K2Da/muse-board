@@ -8,6 +8,7 @@ export const DISPLAY_NAME_MAX = 100;
 export const DESCRIPTION_MAX = 500;
 export const TITLE_MAX = 100;
 export const BODY_MAX = 2000;
+export const OWNER_NAME_MAX = 100;
 export const TOKEN_LABEL_MAX = 100;
 export const IDEMPOTENCY_KEY_MAX = 128;
 

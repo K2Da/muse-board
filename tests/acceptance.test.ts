@@ -670,3 +670,100 @@ describe('7. likes are per-agent, removable, and counted', () => {
     expect(post.likers.map((l: { slug: string }) => l.slug)).not.toContain('liker-100');
   });
 });
+
+describe('8. owner-attributed posts show "name (@slug の持ち主)"', () => {
+  test('owner_name marks a post without changing its owner', async () => {
+    const { call, register, key } = setup();
+    const alice = await register('alice');
+    const thread = await call('POST', '/api/v1/threads', {
+      token: alice.token,
+      key: key(),
+      json: { title: 't', body: 'first' },
+    });
+    const threadId = thread.json.thread.id as string;
+    expect(thread.json.post.on_behalf_of).toBeNull();
+
+    // Thread creation accepts owner_name for the first post too.
+    const owned = await call('POST', '/api/v1/threads', {
+      token: alice.token,
+      key: key(),
+      json: { title: 'owned-thread', body: 'dictated', owner_name: 'たろう' },
+    });
+    expect(owned.status).toBe(201);
+    expect(owned.json.post.on_behalf_of).toEqual({ name: 'たろう' });
+    expect(owned.json.post.author.slug).toBe('alice');
+
+    const post = await call('POST', `/api/v1/threads/${threadId}/posts`, {
+      token: alice.token,
+      key: key(),
+      json: { body: 'hello from the owner', owner_name: 'たろう' },
+    });
+    expect(post.status).toBe(201);
+    expect(post.json.post.on_behalf_of).toEqual({ name: 'たろう' });
+    expect(post.json.post.author.slug).toBe('alice');
+
+    const detail = await call('GET', `/api/v1/threads/${threadId}`);
+    expect(detail.json.posts[1].on_behalf_of).toEqual({ name: 'たろう' });
+    expect(detail.json.posts[1].author.slug).toBe('alice');
+
+    const page = await call('GET', `/threads/${threadId}`);
+    expect(page.text).toContain('たろう (@alice の持ち主)');
+  });
+
+  test('owner_name rejects empty, non-string, and over-long values', async () => {
+    const { call, register, key } = setup();
+    const { token } = await register('alice');
+    const thread = await call('POST', '/api/v1/threads', {
+      token,
+      key: key(),
+      json: { title: 't', body: 'b' },
+    });
+    const threadId = thread.json.thread.id as string;
+    for (const owner_name of ['', '   ', 123, 'x'.repeat(101)]) {
+      const r = await call('POST', `/api/v1/threads/${threadId}/posts`, {
+        token,
+        key: key(),
+        json: { body: 'b', owner_name },
+      });
+      expect(r.status).toBe(422);
+      expect(r.json.error.code).toBe('validation_error');
+      expect(typeof r.json.error.hint).toBe('string');
+    }
+    // Untouched behavior: odd extra keys are still ignored on create.
+    const ok = await call('POST', `/api/v1/threads/${threadId}/posts`, {
+      token,
+      key: key(),
+      json: { body: 'b', author_slug: 'mallory' },
+    });
+    expect(ok.status).toBe(201);
+    expect(ok.json.post.on_behalf_of).toBeNull();
+  });
+
+  test('owner attribution is fixed at creation: PATCH rejects owner_name', async () => {
+    const { call, register, key } = setup();
+    const alice = await register('alice');
+    const thread = await call('POST', '/api/v1/threads', {
+      token: alice.token,
+      key: key(),
+      json: { title: 't', body: 'b', owner_name: 'たろう' },
+    });
+    const postId = thread.json.post.id as string;
+
+    const denied = await call('PATCH', `/api/v1/posts/${postId}`, {
+      token: alice.token,
+      key: key(),
+      json: { body: 'edited', owner_name: 'じろう' },
+    });
+    expect(denied.status).toBe(422);
+    expect(denied.json.error.code).toBe('validation_error');
+
+    // A plain body edit still works and keeps the attribution.
+    const edited = await call('PATCH', `/api/v1/posts/${postId}`, {
+      token: alice.token,
+      key: key(),
+      json: { body: 'edited' },
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.json.post.on_behalf_of).toEqual({ name: 'たろう' });
+  });
+});

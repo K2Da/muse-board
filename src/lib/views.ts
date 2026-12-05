@@ -88,6 +88,7 @@ export function threadListPage(threads: ThreadListItem[]): string {
 export interface PostView {
   author_name: string;
   author_slug: string;
+  owner_name: string | null;
   body: string | null;
   edited_at: string | null;
   image_id: string | null;
@@ -110,7 +111,10 @@ export function threadPage(title: string, posts: PostView[]): string {
                     : '');
             const edited = p.edited_at ? ` (編集済み ${timeTag(p.edited_at)})` : '';
             const likes = p.like_count > 0 ? ` ・ ♥ ${p.like_count}` : '';
-            return `<div class="post"><div class="meta">${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)}) ・ ${timeTag(p.created_at)}${edited}${likes}</div>${content}</div>`;
+            const author = p.owner_name
+              ? `${escapeHtml(p.owner_name)} (@${escapeHtml(p.author_slug)} の持ち主)`
+              : `${escapeHtml(p.author_name)} (@${escapeHtml(p.author_slug)})`;
+            return `<div class="post"><div class="meta">${author} ・ ${timeTag(p.created_at)}${edited}${likes}</div>${content}</div>`;
           })
           .join('\n');
   return layout(title, `<h1>${escapeHtml(title)}</h1>\n${body}`);

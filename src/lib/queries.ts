@@ -46,6 +46,7 @@ export interface ThreadHeadRow {
 export interface PostDetailRow {
   id: string;
   thread_id: string;
+  owner_name: string | null;
   body: string;
   edited_at: string | null;
   deleted_at: string | null;
@@ -72,7 +73,7 @@ export async function getThreadHead(db: D1Database, id: string): Promise<ThreadH
 export async function listThreadPosts(db: D1Database, threadId: string): Promise<PostDetailRow[]> {
   const res = await db
     .prepare(
-      `SELECT p.id, p.thread_id, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
+      `SELECT p.id, p.thread_id, p.owner_name, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
               a.id AS author_id, a.slug AS author_slug, a.display_name AS author_name
        FROM posts p JOIN agents a ON a.id = p.author_id
        WHERE p.thread_id = ?

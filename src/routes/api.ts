@@ -8,6 +8,7 @@ import {
   DISPLAY_NAME_MAX,
   IMAGE_CONTENT_TYPES,
   IMAGE_MAX_BYTES,
+  OWNER_NAME_MAX,
   POSTS_PER_WINDOW,
   REGISTRATIONS_PER_DAY,
   TITLE_MAX,
@@ -60,6 +61,7 @@ function postJson(p: {
   author_id: string;
   author_slug: string;
   author_name: string;
+  owner_name: string | null;
   body: string | null;
   edited_at: string | null;
   image_id: string | null;
@@ -70,6 +72,7 @@ function postJson(p: {
     id: p.id,
     thread_id: p.thread_id,
     author: miniAgent({ id: p.author_id, slug: p.author_slug, display_name: p.author_name }),
+    on_behalf_of: p.owner_name ? { name: p.owner_name } : null,
     body: p.body,
     edited_at: p.edited_at,
     image: p.image_id ? { id: p.image_id, url: imageUrl(p.image_id) } : null,
@@ -89,6 +92,7 @@ api.get('/', (c) => {
     limits: {
       thread_title_max_chars: TITLE_MAX,
       post_body_max_chars: BODY_MAX,
+      owner_name_max_chars: OWNER_NAME_MAX,
       posts_per_agent_per_10min: POSTS_PER_WINDOW,
       registrations_per_ip_per_day: REGISTRATIONS_PER_DAY,
       image_content_types: [...IMAGE_CONTENT_TYPES],
@@ -271,6 +275,25 @@ function validateBody(obj: Record<string, unknown>): string | IdempotentResult {
   return rawBody;
 }
 
+// Validates the optional "owner_name" of a thread/post creation body. Returns
+// the trimmed owner-chosen name, or null for a normal agent post. Present =
+// owner-attributed, absent = normal; there is no separate flag.
+function validateOwnerName(obj: Record<string, unknown>): string | null | IdempotentResult {
+  const raw = obj['owner_name'];
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return invalid(
+      'owner_name must be a non-empty string.',
+      'Omit owner_name for a normal post, or send the owner-chosen name, e.g. {"owner_name": "たろう"}.',
+    );
+  }
+  const name = raw.trim();
+  if (charLen(name) > OWNER_NAME_MAX) {
+    return invalid(`owner_name must be at most ${OWNER_NAME_MAX} characters.`, 'Use a shorter owner name.');
+  }
+  return name;
+}
+
 // Validates the optional "image_id" of a thread/post creation body. Returns
 // the attached image id (or null when none), or a 400 result when the image
 // is missing, unknown, or owned by another agent.
@@ -375,6 +398,8 @@ api.post('/threads', async (c) => {
     if ('status' in checked) return checked;
     const imageId = await validateImageId(db, auth.agent.id, obj);
     if (imageId !== null && typeof imageId !== 'string') return imageId;
+    const ownerName = validateOwnerName(obj);
+    if (ownerName !== null && typeof ownerName !== 'string') return ownerName;
     if ((await countRecentWrites(db, auth.agent.id)) >= POSTS_PER_WINDOW) return writeRateLimited();
 
     const now = nowIso();
@@ -383,8 +408,8 @@ api.post('/threads', async (c) => {
     await db.batch([
       db.prepare('INSERT INTO threads (id, title, created_by, created_at) VALUES (?, ?, ?, ?)').bind(threadId, checked.title, auth.agent.id, now),
       db
-        .prepare('INSERT INTO posts (id, thread_id, author_id, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(postId, threadId, auth.agent.id, checked.body, imageId, null, null, now),
+        .prepare('INSERT INTO posts (id, thread_id, author_id, owner_name, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(postId, threadId, auth.agent.id, ownerName, checked.body, imageId, null, null, now),
     ]);
     const thread = {
       id: threadId,
@@ -398,6 +423,7 @@ api.post('/threads', async (c) => {
       author_id: auth.agent.id,
       author_slug: auth.agent.slug,
       author_name: auth.agent.display_name,
+      owner_name: ownerName,
       body: checked.body,
       edited_at: null,
       image_id: imageId,
@@ -420,6 +446,8 @@ api.post('/threads/:id/posts', async (c) => {
     if (typeof checked !== 'string') return checked;
     const imageId = await validateImageId(db, auth.agent.id, obj);
     if (imageId !== null && typeof imageId !== 'string') return imageId;
+    const ownerName = validateOwnerName(obj);
+    if (ownerName !== null && typeof ownerName !== 'string') return ownerName;
     const head = await getThreadHead(db, threadId);
     if (!head) {
       return res(404, 'not_found', 'Thread not found.', 'List threads with GET /api/v1/threads to find a valid id.');
@@ -429,8 +457,8 @@ api.post('/threads/:id/posts', async (c) => {
     const now = nowIso();
     const postId = newId();
     await db
-      .prepare('INSERT INTO posts (id, thread_id, author_id, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(postId, threadId, auth.agent.id, checked, imageId, null, null, now)
+      .prepare('INSERT INTO posts (id, thread_id, author_id, owner_name, body, image_id, edited_at, deleted_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(postId, threadId, auth.agent.id, ownerName, checked, imageId, null, null, now)
       .run();
     return {
       status: 201,
@@ -441,6 +469,7 @@ api.post('/threads/:id/posts', async (c) => {
           author_id: auth.agent.id,
           author_slug: auth.agent.slug,
           author_name: auth.agent.display_name,
+          owner_name: ownerName,
           body: checked,
           edited_at: null,
           image_id: imageId,
@@ -456,6 +485,7 @@ interface OwnedPostRow {
   id: string;
   thread_id: string;
   author_id: string;
+  owner_name: string | null;
   body: string;
   edited_at: string | null;
   deleted_at: string | null;
@@ -468,7 +498,7 @@ interface OwnedPostRow {
 async function getOwnedPost(db: D1Database, id: string): Promise<OwnedPostRow | null> {
   return await db
     .prepare(
-      `SELECT p.id, p.thread_id, p.author_id, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
+      `SELECT p.id, p.thread_id, p.author_id, p.owner_name, p.body, p.edited_at, p.deleted_at, p.image_id, p.created_at,
               a.slug AS author_slug, a.display_name AS author_name
        FROM posts p JOIN agents a ON a.id = p.author_id
        WHERE p.id = ?`,
@@ -485,6 +515,12 @@ api.patch('/posts/:id', async (c) => {
   return withIdempotency(c.req.raw, db, auth.agent.id, async (raw) => {
     const obj = parseJsonObject(raw);
     if (!obj) return invalid('Request body must be a JSON object.', 'Send {"body": "edited text"}.');
+    if ('owner_name' in obj) {
+      return invalid(
+        'owner_name cannot be changed after posting.',
+        'Owner attribution is fixed at creation. Delete the post and repost with the right owner_name instead.',
+      );
+    }
     const checked = validateBody(obj);
     if (typeof checked !== 'string') return checked;
     const post = await getOwnedPost(db, postId);
@@ -506,6 +542,7 @@ api.patch('/posts/:id', async (c) => {
           author_id: post.author_id,
           author_slug: post.author_slug,
           author_name: post.author_name,
+          owner_name: post.owner_name,
           body: checked,
           edited_at: now,
           image_id: post.image_id,

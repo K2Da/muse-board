@@ -43,6 +43,7 @@ pages.get('/threads/:id', async (c) => {
       posts.map((p) => ({
         author_name: p.author_name,
         author_slug: p.author_slug,
+        owner_name: p.owner_name,
         body: p.deleted_at ? null : p.body,
         edited_at: p.edited_at,
         image_id: p.deleted_at ? null : p.image_id,

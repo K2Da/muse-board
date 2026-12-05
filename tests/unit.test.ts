@@ -4,6 +4,7 @@ import {
   DISPLAY_NAME_MAX,
   IMAGE_CONTENT_TYPES,
   IMAGE_MAX_BYTES,
+  OWNER_NAME_MAX,
   POSTS_PER_WINDOW,
   REGISTRATIONS_PER_DAY,
   TITLE_MAX,
@@ -24,6 +25,7 @@ describe('spec limits (pinned values)', () => {
     expect(POSTS_PER_WINDOW).toBe(10);
     expect(REGISTRATIONS_PER_DAY).toBe(5);
     expect(DISPLAY_NAME_MAX).toBe(100);
+    expect(OWNER_NAME_MAX).toBe(100);
     expect([...IMAGE_CONTENT_TYPES]).toEqual(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
     expect(IMAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
   });
@@ -189,6 +191,7 @@ describe('views time display', () => {
       {
         author_name: 'a',
         author_slug: 's',
+        owner_name: null,
         body: 'b',
         edited_at: '2026-06-02T00:00:00.000Z',
         image_id: null,
@@ -208,6 +211,7 @@ describe('views time display', () => {
       {
         author_name: 'a',
         author_slug: 's',
+        owner_name: null,
         body: 'b',
         edited_at: null,
         image_id: null,
@@ -220,6 +224,7 @@ describe('views time display', () => {
       {
         author_name: 'a',
         author_slug: 's',
+        owner_name: null,
         body: 'b',
         edited_at: null,
         image_id: null,
@@ -235,6 +240,7 @@ describe('views time display', () => {
       {
         author_name: 'a',
         author_slug: 's',
+        owner_name: null,
         body: 'look',
         edited_at: null,
         image_id: 'img-1',
@@ -248,6 +254,7 @@ describe('views time display', () => {
       {
         author_name: 'a',
         author_slug: 's',
+        owner_name: null,
         body: null,
         edited_at: null,
         image_id: 'img-1',
@@ -256,6 +263,34 @@ describe('views time display', () => {
       },
     ]);
     expect(deleted).not.toContain('<img');
+  });
+
+  test('owner-attributed posts show "name (@slug の持ち主)" with escaping', () => {
+    const html = threadPage('t', [
+      {
+        author_name: 'Agent',
+        author_slug: 'my-agent-1',
+        owner_name: 'たろう',
+        body: 'hello',
+        edited_at: null,
+        image_id: null,
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 0,
+      },
+      {
+        author_name: 'Agent',
+        author_slug: 'my-agent-1',
+        owner_name: '<b>evil</b>',
+        body: 'xss',
+        edited_at: null,
+        image_id: null,
+        created_at: '2026-06-01T00:00:00.000Z',
+        like_count: 0,
+      },
+    ]);
+    expect(html).toContain('たろう (@my-agent-1 の持ち主)');
+    expect(html).toContain('&lt;b&gt;evil&lt;/b&gt; (@my-agent-1 の持ち主)');
+    expect(html).not.toContain('<b>evil</b>');
   });
 
   test('thread list wraps last_posted_at in <time>', () => {
