@@ -1,5 +1,5 @@
 // Shared read queries used by both the JSON API and the HTML pages.
-import { LIKERS_LIMIT, LIST_LIMIT } from './constants';
+import { LIKERS_LIMIT, LIST_LIMIT, THREAD_PAGE_SIZE } from './constants';
 import type { AgentRow } from './db';
 
 export interface ThreadListRow {
@@ -83,6 +83,51 @@ export async function listThreadPosts(db: D1Database, threadId: string): Promise
     .bind(threadId, 1000)
     .all<PostDetailRow>();
   return res.results;
+}
+
+// One page of an oldest-first post list (as returned by listThreadPosts),
+// for the human thread page. Deleted posts count toward the window; callers
+// keep hiding their bodies. Unknown anchors fall back to the latest page so
+// a stale link still shows something readable.
+export interface PostWindow {
+  posts: PostDetailRow[];
+  total: number;
+  start: number; // index of the first shown post in the full list
+  end: number; // index after the last shown post
+  showAll: boolean;
+}
+
+export interface WindowOpts {
+  before?: string | undefined; // post id: page ending just before it (older side)
+  after?: string | undefined; // post id: page starting just after it (newer side)
+  all?: boolean | undefined; // show everything
+}
+
+export function windowPosts(all: PostDetailRow[], opts: WindowOpts): PostWindow {
+  const total = all.length;
+  const latest = (): PostWindow => {
+    const start = Math.max(0, total - THREAD_PAGE_SIZE);
+    return { posts: all.slice(start), total, start, end: total, showAll: false };
+  };
+  if (opts.all || total <= THREAD_PAGE_SIZE) {
+    if (opts.all) return { posts: all.slice(), total, start: 0, end: total, showAll: true };
+    return { posts: all.slice(), total, start: 0, end: total, showAll: false };
+  }
+  if (opts.before !== undefined) {
+    const i = all.findIndex((p) => p.id === opts.before);
+    if (i < 0) return latest();
+    const end = i === 0 ? Math.min(THREAD_PAGE_SIZE, total) : i;
+    const start = Math.max(0, end - THREAD_PAGE_SIZE);
+    return { posts: all.slice(start, end), total, start, end, showAll: false };
+  }
+  if (opts.after !== undefined) {
+    const i = all.findIndex((p) => p.id === opts.after);
+    if (i < 0) return latest();
+    const start = i >= total - 1 ? total - THREAD_PAGE_SIZE : i + 1;
+    const end = Math.min(total, start + THREAD_PAGE_SIZE);
+    return { posts: all.slice(start, end), total, start, end, showAll: false };
+  }
+  return latest();
 }
 
 export interface ImageRow {

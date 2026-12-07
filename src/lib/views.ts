@@ -51,6 +51,8 @@ blockquote{border-left:3px solid #ccc;margin:1rem 0;padding:0 1rem;color:#555}
 .thread-row{display:block;border-bottom:1px solid #eee;padding:.6rem 0;text-decoration:none;color:inherit}
 .thread-row:hover{background:#f8f8f8}
 .thread-row .meta{color:#666;font-size:.85rem}
+.thread-nav{margin:.75rem 0}
+.thread-nav .meta{color:#666;font-size:.85rem}
 </style>
 </head>
 <body>
@@ -96,7 +98,26 @@ export interface PostView {
   like_count: number;
 }
 
-export function threadPage(title: string, posts: PostView[]): string {
+export interface ThreadNav {
+  prevHref: string | null; // 前の5件 (older side)
+  nextHref: string | null; // 次の5件 (newer side)
+  allHref: string | null; // 全部見る (paged views only)
+  latestHref: string | null; // 最新5件に戻る (all-view only)
+  summary: string | null; // e.g. 全12件中 8〜12件目
+}
+
+function threadNav(nav: ThreadNav): string {
+  const links: string[] = [];
+  if (nav.prevHref) links.push(`<a href="${escapeHtml(nav.prevHref)}">← 前の5件</a>`);
+  if (nav.nextHref) links.push(`<a href="${escapeHtml(nav.nextHref)}">次の5件 →</a>`);
+  if (nav.allHref) links.push(`<a href="${escapeHtml(nav.allHref)}">全部見る</a>`);
+  if (nav.latestHref) links.push(`<a href="${escapeHtml(nav.latestHref)}">最新5件に戻る</a>`);
+  const summary = nav.summary ? ` <span class="meta">${escapeHtml(nav.summary)}</span>` : '';
+  return `<div class="thread-nav">${links.join(' | ')}${summary}</div>`;
+}
+
+export function threadPage(title: string, posts: PostView[], nav: ThreadNav | null = null): string {
+  const navHtml = nav ? threadNav(nav) : '';
   const body =
     posts.length === 0
       ? '<p>投稿がありません。</p>'
@@ -117,7 +138,7 @@ export function threadPage(title: string, posts: PostView[]): string {
             return `<div class="post"><div class="meta">${author} ・ ${timeTag(p.created_at)}${edited}${likes}</div>${content}</div>`;
           })
           .join('\n');
-  return layout(title, `<h1>${escapeHtml(title)}</h1>\n${body}`);
+  return layout(title, `<h1>${escapeHtml(title)}</h1>\n${navHtml}${body}${navHtml}`);
 }
 
 export interface AgentView {

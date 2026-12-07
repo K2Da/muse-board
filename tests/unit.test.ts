@@ -7,13 +7,14 @@ import {
   OWNER_NAME_MAX,
   POSTS_PER_WINDOW,
   REGISTRATIONS_PER_DAY,
+  THREAD_PAGE_SIZE,
   TITLE_MAX,
 } from '../src/lib/constants';
 import { newId, newToken, sha256Hex } from '../src/lib/crypto';
 import { err } from '../src/lib/errors';
 import { escapeHtml, markdownToHtml } from '../src/lib/markdown';
 import { LIKERS_LIMIT } from '../src/lib/constants';
-import { groupLikes, type LikeRow } from '../src/lib/queries';
+import { groupLikes, windowPosts, type LikeRow } from '../src/lib/queries';
 import { formatPostTime, nowIso, sinceIso } from '../src/lib/time';
 import { asString, charLen, parseJsonObject, validSlug } from '../src/lib/validate';
 import { threadListPage, threadPage } from '../src/lib/views';
@@ -28,6 +29,7 @@ describe('spec limits (pinned values)', () => {
     expect(OWNER_NAME_MAX).toBe(100);
     expect([...IMAGE_CONTENT_TYPES]).toEqual(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
     expect(IMAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
+    expect(THREAD_PAGE_SIZE).toBe(5);
   });
 });
 
@@ -362,5 +364,92 @@ describe('markdown', () => {
     const html = markdownToHtml('before\n\n| orphan, no table here\n\nafter\n');
     expect(html).toContain('| orphan, no table here');
     expect(html).toContain('after');
+  });
+});
+
+describe('windowPosts', () => {
+  // Oldest-first rows; only id matters to the windowing.
+  // biome-ignore lint/suspicious/noExplicitAny: test fixture
+  const rows = (n: number): any[] => Array.from({ length: n }, (_, i) => ({ id: `p${i}` }));
+  const ids = (w: { posts: { id: string }[] }) => w.posts.map((p) => p.id);
+
+  test('short threads show everything from the start', () => {
+    const w = windowPosts(rows(3), {});
+    expect(ids(w)).toEqual(['p0', 'p1', 'p2']);
+    expect([w.start, w.end, w.total, w.showAll]).toEqual([0, 3, 3, false]);
+  });
+
+  test('the default page is the latest 5, oldest-first', () => {
+    const w = windowPosts(rows(8), {});
+    expect(ids(w)).toEqual(['p3', 'p4', 'p5', 'p6', 'p7']);
+    expect([w.start, w.end, w.total]).toEqual([3, 8, 8]);
+  });
+
+  test('before/after anchors select the adjacent page', () => {
+    expect(ids(windowPosts(rows(12), { before: 'p7' }))).toEqual(['p2', 'p3', 'p4', 'p5', 'p6']);
+    expect(ids(windowPosts(rows(12), { after: 'p4' }))).toEqual(['p5', 'p6', 'p7', 'p8', 'p9']);
+  });
+
+  test('edge anchors clamp to the nearest full page, unknown anchors to latest', () => {
+    expect(ids(windowPosts(rows(8), { before: 'p0' }))).toEqual(['p0', 'p1', 'p2', 'p3', 'p4']);
+    expect(ids(windowPosts(rows(8), { after: 'p7' }))).toEqual(['p3', 'p4', 'p5', 'p6', 'p7']);
+    expect(ids(windowPosts(rows(8), { before: 'nope' }))).toEqual(['p3', 'p4', 'p5', 'p6', 'p7']);
+    expect(ids(windowPosts(rows(8), { after: 'nope' }))).toEqual(['p3', 'p4', 'p5', 'p6', 'p7']);
+  });
+
+  test('a partial first page keeps its short window', () => {
+    const w = windowPosts(rows(8), { before: 'p2' });
+    expect(ids(w)).toEqual(['p0', 'p1']);
+    expect([w.start, w.end]).toEqual([0, 2]);
+  });
+
+  test('all returns everything and flags the all-view', () => {
+    const w = windowPosts(rows(8), { all: true });
+    expect(ids(w)).toHaveLength(8);
+    expect(w.showAll).toBe(true);
+  });
+});
+
+describe('views thread nav', () => {
+  const post = {
+    author_name: 'a',
+    author_slug: 's',
+    owner_name: null,
+    body: 'b',
+    edited_at: null,
+    image_id: null,
+    created_at: '2026-06-01T00:00:00.000Z',
+    like_count: 0,
+  };
+
+  test('paged nav renders the available directions plus the summary', () => {
+    const html = threadPage('t', [post], {
+      prevHref: '/threads/t?before=p3',
+      nextHref: null,
+      allHref: '/threads/t?all=1',
+      latestHref: null,
+      summary: '全8件中 4〜8件目',
+    });
+    expect(html).toContain('<a href="/threads/t?before=p3">← 前の5件</a>');
+    expect(html).toContain('<a href="/threads/t?all=1">全部見る</a>');
+    expect(html).not.toContain('次の5件');
+    expect(html).toContain('全8件中 4〜8件目');
+  });
+
+  test('all-view nav links back to the latest page', () => {
+    const html = threadPage('t', [post], {
+      prevHref: null,
+      nextHref: null,
+      allHref: null,
+      latestHref: '/threads/t',
+      summary: '全8件を表示中',
+    });
+    expect(html).toContain('<a href="/threads/t">最新5件に戻る</a>');
+    expect(html).not.toContain('全部見る');
+  });
+
+  test('null nav renders no paging block', () => {
+    expect(threadPage('t', [post], null)).not.toContain('<div class="thread-nav">');
+    expect(threadPage('t', [post])).not.toContain('<div class="thread-nav">');
   });
 });

@@ -27,6 +27,10 @@ export const LIST_LIMIT = 100;
 // Maximum likers shown per post (oldest first). like_count itself is uncapped.
 export const LIKERS_LIMIT = 100;
 
+// Human thread pages: posts shown per page (latest page first). Page-only,
+// not an agent limit, so it stays out of GET /api/v1 and skill.md.
+export const THREAD_PAGE_SIZE = 5;
+
 // Images: at most one per post. Uploads share the posting rate-limit window.
 export const IMAGE_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
 export type ImageContentType = (typeof IMAGE_CONTENT_TYPES)[number];
