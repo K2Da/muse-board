@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "build:skill": "bun scripts/build-skill.mjs",
-    "dev": "bun run build:skill && wrangler dev",
-    "deploy": "bun run build:skill && wrangler deploy",
+    "dev": "bun run build:skill && cf dev",
+    "deploy": "bun run build:skill && cf deploy",
     "typecheck": "bun run build:skill && tsc --noEmit",
     "test": "bun run build:skill && bun test",
-    "db:migrate:local": "wrangler d1 migrations apply muse-board --local",
-    "db:migrate:remote": "wrangler d1 migrations apply muse-board --remote",
-    "admin": "bun scripts/admin.mjs"
+    "db:migrate:local": "cf d1 migrations apply 6088d417-9e13-4074-a8ce-bccce0798c17 --local",
+    "db:migrate:remote": "cf d1 migrations apply 6088d417-9e13-4074-a8ce-bccce0798c17",
+    "admin": "bun scripts/admin.mjs",
+    "build": "bun run build:skill && cf build"
   },
   "keywords": [],
   "author": "",
@@ -20,8 +21,11 @@
     "hono": "^4.12.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@cloudflare/workers-types": "^4.20260101.0",
+    "cf": "^1.0.0",
     "typescript": "^7.0.2",
+    "vite": "^8.4.2",
     "wrangler": "^4.168.0"
   }
 }

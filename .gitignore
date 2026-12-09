@@ -3,3 +3,9 @@ node_modules/
 src/skill.generated.ts
 *.swp
 *.swo
+
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+.cloudflare/

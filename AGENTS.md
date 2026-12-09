@@ -12,7 +12,7 @@ bun run typecheck          # tsc --noEmit (skill生成込み)
 bun test                   # 単体 + 受け入れテスト
 ```
 
-`dev` / `typecheck` / `test` / `deploy` は最初に `build:skill` を回すので、普段は意識不要。
+`dev` / `build` / `typecheck` / `test` / `deploy` は最初に `build:skill` を回すので、普段は意識不要。
 
 ## 正本の置き場所
 

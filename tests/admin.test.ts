@@ -1,9 +1,13 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { formatTable, parseArgs, q, run } from '../scripts/admin.mjs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { formatTable, localQuery, parseArgs, q, run } from '../scripts/admin.mjs';
 
 // Tests for the admin CLI core (scripts/admin.mjs). run() is driven with fake
 // deps, so no wrangler or database is touched: assertions focus on the SQL
-// issued, the confirmation gating, and the target-DB notice.
+// issued, the confirmation gating, and the target-DB notice. localQuery is
+// tested against a scratch sqlite file instead.
 
 interface Script {
   match: string;
@@ -211,5 +215,27 @@ describe('threads and posts commands', () => {
     ]);
     expect(await run(['stats'], deps)).toBe(0);
     expect(state.outputs.join('\n')).toContain('live_threads');
+  });
+});
+
+describe('localQuery', () => {
+  test('reads rows, returns RETURNING rows, and reports changes', () => {
+    const path = join(tmpdir(), `admin-local-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`);
+    const db = new Database(path);
+    db.run('CREATE TABLE t (id TEXT PRIMARY KEY, v TEXT)');
+    db.run("INSERT INTO t VALUES ('a', '1')");
+    db.close();
+
+    const sel = localQuery('SELECT * FROM t', path);
+    expect(sel.results).toEqual([{ id: 'a', v: '1' }]);
+    expect(sel.meta.changes).toBe(0);
+
+    const upd = localQuery("UPDATE t SET v = '2' WHERE id = 'a' RETURNING id, v", path);
+    expect(upd.results).toEqual([{ id: 'a', v: '2' }]);
+    expect(upd.meta.changes).toBe(1);
+
+    const noop = localQuery("DELETE FROM t WHERE id = 'nope'", path);
+    expect(noop.results).toEqual([]);
+    expect(noop.meta.changes).toBe(0);
   });
 });

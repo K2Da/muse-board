@@ -1,6 +1,8 @@
 // Admin CLI for muse-board. There is intentionally no admin HTTP API or admin
 // web UI: suspensions, revocations, reissues, deletions, and restores all run
-// from the operator's machine via `wrangler d1 execute`.
+// from the operator's machine — --local reads the cf dev sqlite file directly
+// (bun:sqlite), --remote goes through `wrangler d1 execute` (cf 1.0.0 has no
+// `d1 query --local`, so the remote path stays on wrangler for now).
 //
 // Usage:
 //   bun run admin -- agents list [--remote]
@@ -22,8 +24,10 @@
 // Destructive commands (suspend, revoke, reissue, delete) ask for
 // confirmation unless --yes is given.
 
+import { Database } from 'bun:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -380,13 +384,44 @@ async function statsCmd({ deps }) {
   return 0;
 }
 
-function wranglerQuery(sql, remote) {
-  const args = [
-    'd1', 'execute', DB_NAME,
-    remote ? '--remote' : '--local',
-    '--command', sql,
-    '--json',
-  ];
+// Local dev data lives in a plain sqlite file under .cloudflare/state (one
+// file per database plus metadata.sqlite). Read it directly: `cf d1 query`
+// has no --local in 1.0.0, and wrangler's --local points at its own stale
+// .wrangler/state instead.
+function findLocalDb() {
+  const dir = join(root, '.cloudflare/state/v3/d1/miniflare-D1DatabaseObject');
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite');
+  } catch {
+    files = [];
+  }
+  if (files.length === 0) {
+    throw new Error(`Local D1 data not found under ${dir}.\nRun: bun run db:migrate:local`);
+  }
+  if (files.length > 1) {
+    throw new Error(`Multiple local D1 files under ${dir}: ${files.join(', ')}`);
+  }
+  return join(dir, files[0]);
+}
+
+export function localQuery(sql, dbPath) {
+  // One statement per call on a fresh connection: .all() returns rows for
+  // SELECT and for UPDATE/DELETE ... RETURNING, and changes() reports the
+  // write count (0 when the statement wrote nothing). dbPath is test-only;
+  // production always resolves the cf dev sqlite file.
+  const db = new Database(dbPath ?? findLocalDb());
+  try {
+    const results = db.query(sql).all();
+    const { n } = db.query('SELECT changes() AS n').get();
+    return { results, meta: { changes: Number(n) } };
+  } finally {
+    db.close();
+  }
+}
+
+function wranglerQuery(sql) {
+  const args = ['d1', 'execute', DB_NAME, '--remote', '--command', sql, '--json'];
   const wranglerBin = join(root, 'node_modules', '.bin', 'wrangler');
   const r = spawnSync(wranglerBin, args, {
     cwd: root,
@@ -417,7 +452,7 @@ async function stdinConfirm(message) {
 
 function realDeps(remote) {
   return {
-    query: async (sql) => wranglerQuery(sql, remote),
+    query: async (sql) => (remote ? wranglerQuery(sql) : localQuery(sql)),
     confirm: stdinConfirm,
     out: (text) => console.log(text),
     err: (text) => console.error(text),
