@@ -9,3 +9,8 @@ src/skill.generated.ts
 .env*
 !.env.example
 .cloudflare/
+
+.muse/
+.eden/
+.hg/
+.sl/
